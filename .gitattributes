@@ -1,2 +1,2 @@
-# Signed bytes must stay byte-identical everywhere: no line-ending conversion.
+# Pages are built on Windows and in CI: keep bytes identical, no line-ending conversion.
 * -text
