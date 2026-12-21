@@ -1,13 +1,16 @@
 """Diary Life: build the profile README and its three frames.
 
-    python tools/build.py                    rebuild everything (reads public GitHub activity)
-    python tools/build.py plates A.png B.png crop the two illustrations into tools/plates
+    python tools/build.py      rebuild everything (reads public GitHub activity)
 
-Every frame plays once, like the opening and closing of a film: the picture
-fades up from black and the camera slowly pushes in, the title is written by
-hand, and the recent entries arrive like a short credit roll.
+The README is cut like a short film from two illustrations and a diary.
+Each illustration is split by depth into a background and a subject plane
+(see tools/plates.py), so the camera can move through it with real parallax:
+the opening shot fades up from black, pulls focus from the garden to the
+two of them and dollies in, and only then is the title written by hand.
+The daily log becomes the dailies, printed each morning. The closing shot
+pulls back. Everything plays once.
 
-The recent entries come from the public events API, so they change only when
+The dailies come from the public events API, so they change only when
 something happens; the output is deterministic and the daily workflow commits
 only when a frame really changed.
 """
@@ -17,7 +20,6 @@ import hashlib
 import json
 import os
 import re
-import sys
 import urllib.request
 from pathlib import Path
 
@@ -43,17 +45,11 @@ HIDE_DESC = re.compile(r"red team|offensive|exploit|backdoor|osint|o-sint|inject
 
 C = dict(screen="#0b0b0c", ink="#efe6d4", dim="#a39a8b", faint="#736b60", amber="#d98a55")
 
-STYLE = ("<style>"
-         ".up{animation:up 2.8s ease-out both}@keyframes up{from{opacity:0}to{opacity:1}}"
-         ".push{transform-box:fill-box;transform-origin:50% 50%;"
-         "animation:push 24s cubic-bezier(.2,.5,.3,1) both}"
-         "@keyframes push{from{transform:scale(1)}to{transform:scale(1.07)}}"
+STYLE = (".up{animation:up 1.4s ease-out both}@keyframes up{from{opacity:0}to{opacity:1}}"
+         ".cam{transform-box:fill-box;transform-origin:50% 50%}"
          ".fade{animation:fade 1.8s ease-out both}@keyframes fade{from{opacity:0}to{opacity:1}}"
-         ".rise{animation:rise 1.6s cubic-bezier(.2,.6,.3,1) both}"
-         "@keyframes rise{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}"
          + pen.PEN_CSS +
-         "@media (prefers-reduced-motion:reduce){.up,.push,.fade,.rise{animation:none}}"
-         "</style>")
+         "@media (prefers-reduced-motion:reduce){.up,.cam,.fade{animation:none!important}}")
 
 NAME_ON, NAME_OFF = "\x01", "\x02"   # marks a repository name inside an entry
 WORDS = "zero one two three four five six seven eight nine".split()
@@ -68,17 +64,44 @@ def delay(t):
     return f' style="animation-delay:{t:.2f}s"'
 
 
+def b64(file):
+    return base64.b64encode((PLATES / file).read_bytes()).decode()
+
+
+def focus(fid, values, at, dur, region='x="-3%" y="-3%" width="106%" height="106%"'):
+    """A blur that changes once, like a focus pull. The resting value is the last one,
+    so a viewer that ignores SMIL still sees the frame in its final focus."""
+    v = [f"{x:g}" for x in values]
+    if len(set(v)) == 1:
+        anim = ""
+    else:
+        total = at + dur
+        anim = (f'<animate attributeName="stdDeviation" values="{v[0]};{v[0]};{v[-1]}" '
+                f'keyTimes="0;{at / total:.3f};1" calcMode="spline" keySplines="0 0 1 1;.45 0 .2 1" '
+                f'dur="{total:.2f}s" fill="freeze"/>')
+    return (f'<filter id="{fid}" {region}>'
+            f'<feGaussianBlur stdDeviation="{v[-1]}" edgeMode="duplicate">{anim}</feGaussianBlur></filter>')
+
+
 class Frame:
     def __init__(self, label, height=H):
         self.label, self.h = label, height
         self.lib = T.Glyphs()
-        self.defs, self.parts = [], []
+        self.defs, self.parts, self.css = [], [], []
 
     def text(self, role, s, x, y, size, color, tracking=0.0, anchor="start", cls=None, at=0.0):
         svg, end = T.setline(self.lib, role, s, x, y, size, tracking, anchor)
         anim = f' class="{cls}"{delay(at)}' if cls else ""
         self.parts.append(f'<g fill="{C[color]}"{anim}>{svg}</g>')
         return end
+
+    def focus_in(self, start, at, dur=1.2, amount=5):
+        """Wrap everything drawn since parts[start] so it fades up and comes into focus."""
+        fid = f"fi{len(self.defs)}"
+        self.defs.append(focus(fid, (amount, 0), at, dur, 'x="-10%" y="-60%" width="120%" height="220%"'))
+        group = "".join(self.parts[start:])
+        del self.parts[start:]
+        self.parts.append(f'<g class="fade" filter="url(#{fid})"{delay(at)}>{group}</g>')
 
     def pool(self, cx, cy, rx, ry, opacity):
         """A soft dark pool behind a title, so hairlines stay legible on a bright picture."""
@@ -87,11 +110,20 @@ class Frame:
                          '</radialGradient>')
         self.parts.append(f'<ellipse class="up" cx="{cx}" cy="{cy}" rx="{rx}" ry="{ry}" fill="url(#pool)"/>')
 
-    def picture(self, file):
-        """The plate, faded up from black under a slow push-in, darkened toward the bottom."""
-        b64 = base64.b64encode((PLATES / file).read_bytes()).decode()
+    def shot(self, name, move, dur, bg_focus, subject_focus, rack_at=0.0, rack_dur=0.0):
+        """Two depth planes of one plate under a moving camera.
+        move: {"bg": (from, to), "subject": (from, to)} as scale factors."""
+        y, h = PIC_Y, PIC_H
+
+        def image(data):
+            return (f'<image href="data:image/jpeg;base64,{data}" y="{y}" width="{W}" height="{h}" '
+                    f'preserveAspectRatio="xMidYMid slice"/>')
+
         self.defs.append(
-            f'<clipPath id="pic"><rect y="{PIC_Y}" width="{W}" height="{PIC_H}"/></clipPath>'
+            f'<clipPath id="pic"><rect y="{y}" width="{W}" height="{h}"/></clipPath>'
+            f'<mask id="matte" maskUnits="userSpaceOnUse" x="0" y="{y}" width="{W}" height="{h}">'
+            f'{image(b64(name + "-mask.jpg"))}</mask>'
+            + focus("fbg", bg_focus, rack_at, rack_dur) + focus("fsub", subject_focus, rack_at, rack_dur) +
             '<linearGradient id="scrim" x1="0" y1="0" x2="0" y2="1">'
             '<stop offset="0" stop-color="#000" stop-opacity=".22"/>'
             '<stop offset=".3" stop-color="#000" stop-opacity="0"/>'
@@ -100,17 +132,22 @@ class Frame:
             '<radialGradient id="vig" cx="50%" cy="50%" r="72%">'
             '<stop offset=".55" stop-color="#000" stop-opacity="0"/>'
             '<stop offset="1" stop-color="#000" stop-opacity=".5"/></radialGradient>')
+        for plane, (a, b) in move.items():
+            self.css.append(f".{plane}{{animation:{plane} {dur}s cubic-bezier(.25,.55,.3,1) both}}"
+                            f"@keyframes {plane}{{from{{transform:scale({a})}}to{{transform:scale({b})}}}}")
         self.parts.append(
             f'<g clip-path="url(#pic)"><g class="up">'
-            f'<image class="push" href="data:image/jpeg;base64,{b64}" y="{PIC_Y}" width="{W}" height="{PIC_H}" '
-            f'preserveAspectRatio="xMidYMid slice"/></g>'
-            f'<rect y="{PIC_Y}" width="{W}" height="{PIC_H}" fill="url(#scrim)"/>'
-            f'<rect y="{PIC_Y}" width="{W}" height="{PIC_H}" fill="url(#vig)"/></g>')
+            f'<g filter="url(#fbg)"><g class="cam bg">{image(b64(name + "-bg.jpg"))}</g></g>'
+            f'<g filter="url(#fsub)"><g class="cam subject"><g mask="url(#matte)">'
+            f'{image(b64(name + ".jpg"))}</g></g></g></g>'
+            f'<rect y="{y}" width="{W}" height="{h}" fill="url(#scrim)"/>'
+            f'<rect y="{y}" width="{W}" height="{h}" fill="url(#vig)"/></g>')
 
     def render(self):
         return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {self.h}" width="{W}" '
                 f'height="{self.h}" role="img" aria-label="{esc(self.label)}"><title>{esc(self.label)}</title>'
-                f'{STYLE}<defs>{self.lib.svg_defs()}{"".join(self.defs)}</defs>'
+                f'<style>{STYLE}{"".join(self.css)}</style>'
+                f'<defs>{self.lib.svg_defs()}{"".join(self.defs)}</defs>'
                 f'<rect width="{W}" height="{self.h}" fill="{C["screen"]}"/>{"".join(self.parts)}</svg>')
 
 
@@ -118,11 +155,13 @@ class Frame:
 
 def title_frame():
     f = Frame("Diary Life, by NuRichter. An ordinary person, never stop learning.")
-    f.picture("frontispiece.jpg")
+    # focus rests on the garden, then pulls to the two of them while the camera dollies in
+    f.shot("frontispiece", {"bg": (1, 1.03), "subject": (1, 1.075)}, 18,
+           bg_focus=(0, 3.2), subject_focus=(6, 0), rack_at=1.8, rack_dur=1.4)
     f.pool(W / 2, 338, 360, 120, .55)
-    f.text("sc", USER, W / 2, 39, 17, "dim", tracking=0.32, anchor="middle", cls="fade", at=0.9)
-    defs, body, end = pen.write("EMSBird.svg", "Diary Life", W / 2, 372, 128, C["ink"], start=1.9,
-                                duration=3.1, hair=1.1, shade=5.6, slant=14, anchor="middle", prefix="t")
+    f.text("sc", USER, W / 2, 39, 17, "dim", tracking=0.32, anchor="middle", cls="fade", at=0.6)
+    defs, body, end = pen.write("EMSBird.svg", "Diary Life", W / 2, 372, 128, C["ink"], start=3.2,
+                                duration=2.9, hair=1.1, shade=5.6, slant=14, anchor="middle", prefix="t")
     f.defs.append(defs)
     f.parts.append(body)
     f.text("italic", "an ordinary person, never stop learning", W / 2, 470, 21, "ink", anchor="middle",
@@ -176,36 +215,39 @@ def paragraph(f, s, x, y, size, leading, measure, color):
 
 
 def entries_frame(days):
-    """A short credit roll: dates to the left of a centre gutter, entries to its right."""
-    f = Frame("Recent entries. " + " ".join(f"{d}: {plain(s)}" for d, s in days))
-    f.text("sc", "Recent entries", W / 2, 62, 17, "dim", tracking=0.32, anchor="middle", cls="fade", at=.2)
+    """The dailies: each day's work, printed overnight and screened the next morning.
+    Laid out like a credit roll around a centre gutter; each day comes into focus in turn."""
+    f = Frame("Dailies. " + " ".join(f"{d}: {plain(s)}" for d, s in days))
+    f.text("sc", "Dailies", W / 2, 62, 17, "dim", tracking=0.32, anchor="middle", cls="fade", at=.2)
     gutter, size, leading = 420, 24, 33
     y = 128
     if not days:
-        f.text("italic", "Nothing new lately.", W / 2, y, size, "dim", anchor="middle", cls="rise", at=.5)
+        start = len(f.parts)
+        f.text("italic", "Nothing new lately.", W / 2, y, size, "dim", anchor="middle")
+        f.focus_in(start, .5)
         y += 46
     for i, (date, sentence) in enumerate(days):
         start = len(f.parts)
         f.text("sc", date, gutter - 16, y, 19, "amber", tracking=0.06, anchor="end")
         n = paragraph(f, sentence, gutter + 12, y, size, leading, 400, "ink")
-        group = "".join(f.parts[start:])
-        del f.parts[start:]
-        f.parts.append(f'<g class="rise"{delay(.5 + i * .22)}>{group}</g>')
+        f.focus_in(start, .5 + i * .35)
         y += (n - 1) * leading + 46
-    f.text("italic", "Written each morning from public activity on GitHub.", W / 2, y + 22, 15, "faint",
-           anchor="middle", cls="fade", at=.6 + len(days) * .22)
+    f.text("italic", "Printed each morning from the day\u2019s public activity on GitHub.", W / 2, y + 22, 15,
+           "faint", anchor="middle", cls="fade", at=.9 + len(days) * .35)
     f.h = y + 58
     return f
 
 
 def end_frame():
     f = Frame("There's no limit to imagine. Thank you for visiting.")
-    f.picture("endpiece.jpg")
-    f.text("canon-italic", "There\u2019s no limit to imagine.", W / 2, 378, 40, "ink", anchor="middle",
-           cls="rise", at=1.4)
-    f.text("italic", "Thank you for visiting.", W / 2, 460, 19, "dim", anchor="middle", cls="fade", at=2.6)
+    # the closing shot pulls back; the sky stays a little soft behind them
+    f.shot("endpiece", {"bg": (1.05, 1), "subject": (1.11, 1)}, 16, bg_focus=(1.8, 1.8), subject_focus=(0, 0))
+    start = len(f.parts)
+    f.text("canon-italic", "There\u2019s no limit to imagine.", W / 2, 378, 40, "ink", anchor="middle")
+    f.focus_in(start, 1.6, dur=1.6, amount=7)
+    f.text("italic", "Thank you for visiting.", W / 2, 460, 19, "dim", anchor="middle", cls="fade", at=3.0)
     f.text("text", "Set in the Fell types; the title is written with EMS Bird. Both plates belong to their artists.",
-           W / 2, 482, 12.5, "faint", anchor="middle", cls="fade", at=3.2)
+           W / 2, 482, 12.5, "faint", anchor="middle", cls="fade", at=3.6)
     return f
 
 
@@ -306,7 +348,7 @@ def build():
         (REPO / "assets" / f"{name}.svg").write_bytes(data)
         v = hashlib.sha256(data).hexdigest()[:8]
         tags.append(f'<img src="{RAW}/assets/{name}.svg?v={v}" alt="{esc(frame.label)}" width="100%">')
-    readme = ("<!-- Diary Life. Frames are drawn by tools/build.py; the recent entries are\n"
+    readme = ("<!-- Diary Life. Frames are drawn by tools/build.py; the dailies are\n"
               "     rewritten each morning by .github/workflows/diary.yml. -->\n\n"
               '<div align="center">\n\n' + "\n\n".join(tags) + "\n\n</div>\n")
     (REPO / "README.md").write_bytes(readme.encode("utf-8"))
@@ -314,24 +356,5 @@ def build():
         print(f"{d:>7}  {plain(s)}")
 
 
-def plates(first, second):
-    from PIL import Image
-
-    def crop(src, dst, w, h, bias=.5):
-        im = Image.open(src).convert("RGB")
-        r = max(w / im.width, h / im.height)
-        im = im.resize((round(im.width * r), round(im.height * r)), Image.LANCZOS)
-        left, top = (im.width - w) // 2, round((im.height - h) * bias)
-        im.crop((left, top, left + w, top + h)).save(PLATES / dst, "JPEG", quality=84, optimize=True,
-                                                    progressive=True)
-
-    PLATES.mkdir(exist_ok=True)
-    crop(first, "frontispiece.jpg", 1760, 738)
-    crop(second, "endpiece.jpg", 1760, 738, bias=.3)
-
-
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["plates"]:
-        plates(*sys.argv[2:4])
-    else:
-        build()
+    build()
