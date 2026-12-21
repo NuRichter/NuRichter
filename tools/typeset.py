@@ -12,9 +12,7 @@ from fontTools.ttLib import TTFont
 
 FONTS = Path(__file__).resolve().parent / "fonts"
 FILES = {
-    "canon": "IMFeFCrm28P.ttf",         # Fell French Canon, for display sizes
-    "canon-italic": "IMFeFCit28P.ttf",
-    "canon-sc": "IMFeFCsc28P.ttf",
+    "canon-italic": "IMFeFCit28P.ttf",  # Fell French Canon, for display sizes
     "text": "IMFeENrm28P.ttf",          # Fell English, for text sizes
     "italic": "IMFeENit28P.ttf",
     "sc": "IMFeENsc28P.ttf",

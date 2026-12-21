@@ -1,9 +1,11 @@
 Copyright (c) 2020-2026 NuRichter. All rights reserved.
 
-This covers the text and page design of this profile.
+This covers the text and frame design of this profile.
 
-The two illustrations (tools/plates, and inside the page images) belong to
-their artists and are not covered by this notice.
+The two illustrations (tools/plates, and inside the frames) belong to their
+artists and are not covered by this notice.
 
-The Fell types in tools/fonts are by Igino Marini and are licensed under the
-SIL Open Font License 1.1; see tools/fonts/OFL.txt.
+Fonts in tools/fonts, each under the SIL Open Font License 1.1:
+- the Fell types (IMFe*.ttf) by Igino Marini; see tools/fonts/OFL.txt
+- EMS Bird (EMSBird.svg), a single-line derivative of Bilbo by Rob Leuschke,
+  made by Sheldon B. Michaels and Windell H. Oskay; see tools/fonts/OFL-EMS.txt

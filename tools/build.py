@@ -1,11 +1,15 @@
-"""Diary Life: build the profile README and its three pages.
+"""Diary Life: build the profile README and its three frames.
 
-    python tools/build.py                   rebuild everything (reads public GitHub activity)
+    python tools/build.py                    rebuild everything (reads public GitHub activity)
     python tools/build.py plates A.png B.png crop the two illustrations into tools/plates
+
+Every frame plays once, like the opening and closing of a film: the picture
+fades up from black and the camera slowly pushes in, the title is written by
+hand, and the recent entries arrive like a short credit roll.
 
 The recent entries come from the public events API, so they change only when
 something happens; the output is deterministic and the daily workflow commits
-only when a page really changed.
+only when a frame really changed.
 """
 import base64
 import datetime as dt
@@ -17,6 +21,7 @@ import sys
 import urllib.request
 from pathlib import Path
 
+import pen
 import typeset as T
 
 USER = "NuRichter"
@@ -24,8 +29,10 @@ TOOLS = Path(__file__).resolve().parent
 REPO = TOOLS.parent
 PLATES = TOOLS / "plates"
 RAW = f"https://raw.githubusercontent.com/{USER}/{USER}/main"
-W = 880
-SINCE = 2020
+
+# A 16:9 screen holding a 2.39:1 anamorphic picture between two black bars.
+W, H = 880, 495
+PIC_Y, PIC_H = 63, 369
 
 # Repositories that never appear in the entries, matched against the name.
 HIDE_NAME = re.compile(r"backdoor|breach|exploit|osint|marauder|arsenal|sniff|cysec|binexp|aegis|"
@@ -34,82 +41,93 @@ HIDE_NAME = re.compile(r"backdoor|breach|exploit|osint|marauder|arsenal|sniff|cy
 # ...and against the description, for repositories of my own.
 HIDE_DESC = re.compile(r"red team|offensive|exploit|backdoor|osint|o-sint|injection|reverse engineering", re.I)
 
-THEMES = {
-    "light": dict(ink="#1f1b16", rubric="#a3311d", muted="#746c62", rule="#d3ccc0", veil="#f7f4ee"),
-    "dark": dict(ink="#e6dfd1", rubric="#de7a5e", muted="#978e81", rule="#3b3833", veil="#11151b"),
-}
+C = dict(screen="#0b0b0c", ink="#efe6d4", dim="#a39a8b", faint="#736b60", amber="#d98a55")
 
 STYLE = ("<style>"
-         ".tissue{animation:lift 1.6s cubic-bezier(.3,.1,.2,1) .35s both}"
-         "@keyframes lift{from{opacity:.95;transform:translateY(0)}to{opacity:0;transform:translateY(-20px)}}"
-         ".e{animation:ink .8s ease-out both}"
-         "@keyframes ink{from{opacity:0}to{opacity:1}}"
-         "@media (prefers-reduced-motion:reduce){.tissue{display:none}.e{animation:none}}"
+         ".up{animation:up 2.8s ease-out both}@keyframes up{from{opacity:0}to{opacity:1}}"
+         ".push{transform-box:fill-box;transform-origin:50% 50%;"
+         "animation:push 24s cubic-bezier(.2,.5,.3,1) both}"
+         "@keyframes push{from{transform:scale(1)}to{transform:scale(1.07)}}"
+         ".fade{animation:fade 1.8s ease-out both}@keyframes fade{from{opacity:0}to{opacity:1}}"
+         ".rise{animation:rise 1.6s cubic-bezier(.2,.6,.3,1) both}"
+         "@keyframes rise{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}"
+         + pen.PEN_CSS +
+         "@media (prefers-reduced-motion:reduce){.up,.push,.fade,.rise{animation:none}}"
          "</style>")
 
-HEDERA = "\ue047"    # the Fell types' own ivy-leaf ornament
 NAME_ON, NAME_OFF = "\x01", "\x02"   # marks a repository name inside an entry
 WORDS = "zero one two three four five six seven eight nine".split()
 MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
-
-
-def roman(n):
-    out = ""
-    for v, s in ((1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"),
-                 (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")):
-        while n >= v:
-            out, n = out + s, n - v
-    return out
-
-
-class Page:
-    def __init__(self, theme, label):
-        self.theme, self.c, self.label = theme, THEMES[theme], label
-        self.lib = T.Glyphs()
-        self.parts = []
-        self.h = 0
-
-    def text(self, role, s, x, y, size, color, tracking=0.0, anchor="start"):
-        svg, end = T.setline(self.lib, role, s, x, y, size, tracking, anchor)
-        self.parts.append(f'<g fill="{self.c[color]}">{svg}</g>')
-        return end
-
-    def plate(self, file, x, y, w, h, tissue=False):
-        """An illustration with a plate mark around it, as tipped into a book."""
-        b64 = base64.b64encode((PLATES / file).read_bytes()).decode()
-        m = 12
-        self.parts.append(
-            f'<rect x="{x - m}" y="{y - m}" width="{w + 2 * m}" height="{h + 2 * m}" fill="none" '
-            f'stroke="{self.c["rule"]}" stroke-width="1"/>'
-            f'<image href="data:image/jpeg;base64,{b64}" x="{x}" y="{y}" width="{w}" height="{h}" '
-            f'preserveAspectRatio="xMidYMid slice"/>')
-        if tissue:
-            self.parts.append(f'<rect class="tissue" x="{x - m}" y="{y - m}" width="{w + 2 * m}" '
-                              f'height="{h + 2 * m}" fill="{self.c["veil"]}"/>')
-
-    def render(self):
-        return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {self.h}" width="{W}" '
-                f'height="{self.h}" role="img" aria-label="{esc(self.label)}"><title>{esc(self.label)}</title>'
-                f'{STYLE}<defs>{self.lib.svg_defs()}</defs>{"".join(self.parts)}</svg>')
 
 
 def esc(s):
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
 
 
-# ── pages ────────────────────────────────────────────────────────────────────
+def delay(t):
+    return f' style="animation-delay:{t:.2f}s"'
 
-def title_page(theme, year):
-    p = Page(theme, "Diary Life. An ordinary person, never stop learning. NuRichter.")
-    p.plate("frontispiece.jpg", 52, 40, 776, 332, tissue=True)
-    p.text("canon", "DIARY LIFE", W / 2, 488, 74, "ink", tracking=0.07, anchor="middle")
-    p.text("italic", "an ordinary person, never stop learning", W / 2, 538, 29, "muted", anchor="middle")
-    p.text("canon", HEDERA, W / 2, 594, 34, "rubric", anchor="middle")
-    p.text("canon-sc", USER, W / 2, 642, 30, "rubric", tracking=0.08, anchor="middle")
-    p.text("sc", f"{roman(SINCE)} \u2013 {roman(year)}".lower(), W / 2, 680, 17, "muted",
-           tracking=0.14, anchor="middle")
-    p.h = 712
-    return p
+
+class Frame:
+    def __init__(self, label, height=H):
+        self.label, self.h = label, height
+        self.lib = T.Glyphs()
+        self.defs, self.parts = [], []
+
+    def text(self, role, s, x, y, size, color, tracking=0.0, anchor="start", cls=None, at=0.0):
+        svg, end = T.setline(self.lib, role, s, x, y, size, tracking, anchor)
+        anim = f' class="{cls}"{delay(at)}' if cls else ""
+        self.parts.append(f'<g fill="{C[color]}"{anim}>{svg}</g>')
+        return end
+
+    def pool(self, cx, cy, rx, ry, opacity):
+        """A soft dark pool behind a title, so hairlines stay legible on a bright picture."""
+        self.defs.append('<radialGradient id="pool"><stop offset="0" stop-color="#000" '
+                         f'stop-opacity="{opacity}"/><stop offset="1" stop-color="#000" stop-opacity="0"/>'
+                         '</radialGradient>')
+        self.parts.append(f'<ellipse class="up" cx="{cx}" cy="{cy}" rx="{rx}" ry="{ry}" fill="url(#pool)"/>')
+
+    def picture(self, file):
+        """The plate, faded up from black under a slow push-in, darkened toward the bottom."""
+        b64 = base64.b64encode((PLATES / file).read_bytes()).decode()
+        self.defs.append(
+            f'<clipPath id="pic"><rect y="{PIC_Y}" width="{W}" height="{PIC_H}"/></clipPath>'
+            '<linearGradient id="scrim" x1="0" y1="0" x2="0" y2="1">'
+            '<stop offset="0" stop-color="#000" stop-opacity=".22"/>'
+            '<stop offset=".3" stop-color="#000" stop-opacity="0"/>'
+            '<stop offset=".5" stop-color="#000" stop-opacity="0"/>'
+            '<stop offset="1" stop-color="#000" stop-opacity=".86"/></linearGradient>'
+            '<radialGradient id="vig" cx="50%" cy="50%" r="72%">'
+            '<stop offset=".55" stop-color="#000" stop-opacity="0"/>'
+            '<stop offset="1" stop-color="#000" stop-opacity=".5"/></radialGradient>')
+        self.parts.append(
+            f'<g clip-path="url(#pic)"><g class="up">'
+            f'<image class="push" href="data:image/jpeg;base64,{b64}" y="{PIC_Y}" width="{W}" height="{PIC_H}" '
+            f'preserveAspectRatio="xMidYMid slice"/></g>'
+            f'<rect y="{PIC_Y}" width="{W}" height="{PIC_H}" fill="url(#scrim)"/>'
+            f'<rect y="{PIC_Y}" width="{W}" height="{PIC_H}" fill="url(#vig)"/></g>')
+
+    def render(self):
+        return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {self.h}" width="{W}" '
+                f'height="{self.h}" role="img" aria-label="{esc(self.label)}"><title>{esc(self.label)}</title>'
+                f'{STYLE}<defs>{self.lib.svg_defs()}{"".join(self.defs)}</defs>'
+                f'<rect width="{W}" height="{self.h}" fill="{C["screen"]}"/>{"".join(self.parts)}</svg>')
+
+
+# ── frames ───────────────────────────────────────────────────────────────────
+
+def title_frame():
+    f = Frame("Diary Life, by NuRichter. An ordinary person, never stop learning.")
+    f.picture("frontispiece.jpg")
+    f.pool(W / 2, 338, 360, 120, .55)
+    f.text("sc", USER, W / 2, 39, 17, "dim", tracking=0.32, anchor="middle", cls="fade", at=0.9)
+    defs, body, end = pen.write("EMSBird.svg", "Diary Life", W / 2, 372, 128, C["ink"], start=1.9,
+                                duration=3.1, hair=1.1, shade=5.6, slant=14, anchor="middle", prefix="t")
+    f.defs.append(defs)
+    f.parts.append(body)
+    f.text("italic", "an ordinary person, never stop learning", W / 2, 470, 21, "ink", anchor="middle",
+           cls="fade", at=end + .3)
+    return f
 
 
 def plain(s):
@@ -135,7 +153,7 @@ def words(s):
     return out
 
 
-def paragraph(p, s, x, y, size, leading, measure, color):
+def paragraph(f, s, x, y, size, leading, measure, color):
     """Set a sentence ragged-right; returns the number of lines used."""
     space = T.width("italic", " ", size)
     lines, line, used = [], [], 0.0
@@ -152,46 +170,43 @@ def paragraph(p, s, x, y, size, leading, measure, color):
         cx = x
         for word in line:
             for role, chunk in word:
-                cx = p.text(role, chunk, cx, y + n * leading, size, color)
+                cx = f.text(role, chunk, cx, y + n * leading, size, color)
             cx += space
     return len(lines)
 
 
-def entries_page(theme, days):
-    p = Page(theme, "Recent entries. " + " ".join(f"{d}: {plain(s)}" for d, s in days))
-    p.text("sc", "Recent entries", W / 2, 54, 26, "ink", tracking=0.1, anchor="middle")
-    y = 118
-    date_x, text_x, measure, size, leading = 196, 226, 520, 27, 37
+def entries_frame(days):
+    """A short credit roll: dates to the left of a centre gutter, entries to its right."""
+    f = Frame("Recent entries. " + " ".join(f"{d}: {plain(s)}" for d, s in days))
+    f.text("sc", "Recent entries", W / 2, 62, 17, "dim", tracking=0.32, anchor="middle", cls="fade", at=.2)
+    gutter, size, leading = 420, 24, 33
+    y = 128
     if not days:
-        p.text("italic", "Nothing new lately.", W / 2, y, size, "muted", anchor="middle")
-        y += 50
+        f.text("italic", "Nothing new lately.", W / 2, y, size, "dim", anchor="middle", cls="rise", at=.5)
+        y += 46
     for i, (date, sentence) in enumerate(days):
-        start = len(p.parts)
-        p.text("sc", date, date_x, y, 22, "rubric", tracking=0.04, anchor="end")
-        n = paragraph(p, sentence, text_x, y, size, leading, measure, "ink")
-        group = "".join(p.parts[start:])
-        del p.parts[start:]
-        p.parts.append(f'<g class="e" style="animation-delay:{.15 + i * .12:.2f}s">{group}</g>')
-        y += (n - 1) * leading + 52
-    p.text("italic", "Written each morning from public activity on GitHub.", W / 2, y + 16, 18, "muted",
-           anchor="middle")
-    p.h = y + 48
-    return p
+        start = len(f.parts)
+        f.text("sc", date, gutter - 16, y, 19, "amber", tracking=0.06, anchor="end")
+        n = paragraph(f, sentence, gutter + 12, y, size, leading, 400, "ink")
+        group = "".join(f.parts[start:])
+        del f.parts[start:]
+        f.parts.append(f'<g class="rise"{delay(.5 + i * .22)}>{group}</g>')
+        y += (n - 1) * leading + 46
+    f.text("italic", "Written each morning from public activity on GitHub.", W / 2, y + 22, 15, "faint",
+           anchor="middle", cls="fade", at=.6 + len(days) * .22)
+    f.h = y + 58
+    return f
 
 
-def end_page(theme):
-    p = Page(theme, "There's no limit to imagine. Thank you for visiting.")
-    p.plate("endpiece.jpg", 52, 40, 776, 360)
-    p.text("canon-italic", "There\u2019s no limit to imagine.", W / 2, 492, 42, "ink", anchor="middle")
-    p.text("italic", "Thank you for visiting.", W / 2, 536, 25, "muted", anchor="middle")
-    p.text("canon", HEDERA, W / 2, 590, 30, "rubric", anchor="middle")
-    p.text("sc", "Colophon", W / 2, 636, 17, "ink", tracking=0.12, anchor="middle")
-    p.text("text", "Set in the Fell types, bought for Oxford by John Fell in the 1670s", W / 2, 668, 18,
-           "muted", anchor="middle")
-    p.text("text", "and revived by Igino Marini. The two plates belong to their artists.", W / 2, 694, 18,
-           "muted", anchor="middle")
-    p.h = 724
-    return p
+def end_frame():
+    f = Frame("There's no limit to imagine. Thank you for visiting.")
+    f.picture("endpiece.jpg")
+    f.text("canon-italic", "There\u2019s no limit to imagine.", W / 2, 378, 40, "ink", anchor="middle",
+           cls="rise", at=1.4)
+    f.text("italic", "Thank you for visiting.", W / 2, 460, 19, "dim", anchor="middle", cls="fade", at=2.6)
+    f.text("text", "Set in the Fell types; the title is written with EMS Bird. Both plates belong to their artists.",
+           W / 2, 482, 12.5, "faint", anchor="middle", cls="fade", at=3.2)
+    return f
 
 
 # ── recent entries ───────────────────────────────────────────────────────────
@@ -263,7 +278,7 @@ def recent(limit=6):
         if b["public"]:
             parts.append(f"Made {listing(b['public'])} public.")
         if b["released"]:
-            parts.append(f"Released a new version of {listing(b['released'])}.")
+            parts.append(f"Released {listing(b['released'])}.")
         if b["pr"]:
             parts.append(f"Sent a pull request to {listing(b['pr'])}.")
         if b["issue"]:
@@ -281,30 +296,17 @@ def recent(limit=6):
 
 # ── output ───────────────────────────────────────────────────────────────────
 
-def pic(name, alt, version):
-    return (f'<picture><source media="(prefers-color-scheme: light)" '
-            f'srcset="{RAW}/assets/light/{name}.svg?v={version}">'
-            f'<img src="{RAW}/assets/dark/{name}.svg?v={version}" alt="{esc(alt)}" width="100%"></picture>')
-
-
 def build():
-    year = dt.date.today().year
     days = recent()
-    makers = {"title": lambda t: title_page(t, year),
-              "entries": lambda t: entries_page(t, days),
-              "end": end_page}
+    frames = {"title": title_frame(), "entries": entries_frame(days), "end": end_frame()}
     tags = []
-    for name, make in makers.items():
-        digest = hashlib.sha256()
-        for theme in THEMES:
-            page = make(theme)
-            data = page.render().encode("utf-8")
-            digest.update(data)
-            out = REPO / "assets" / theme / f"{name}.svg"
-            out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_bytes(data)
-        tags.append(pic(name, page.label, digest.hexdigest()[:8]))
-    readme = ("<!-- Diary Life. Pages are drawn by tools/build.py; the recent entries are\n"
+    for name, frame in frames.items():
+        data = frame.render().encode("utf-8")
+        (REPO / "assets").mkdir(exist_ok=True)
+        (REPO / "assets" / f"{name}.svg").write_bytes(data)
+        v = hashlib.sha256(data).hexdigest()[:8]
+        tags.append(f'<img src="{RAW}/assets/{name}.svg?v={v}" alt="{esc(frame.label)}" width="100%">')
+    readme = ("<!-- Diary Life. Frames are drawn by tools/build.py; the recent entries are\n"
               "     rewritten each morning by .github/workflows/diary.yml. -->\n\n"
               '<div align="center">\n\n' + "\n\n".join(tags) + "\n\n</div>\n")
     (REPO / "README.md").write_bytes(readme.encode("utf-8"))
@@ -315,17 +317,17 @@ def build():
 def plates(first, second):
     from PIL import Image
 
-    def crop(src, dst, w, h):
+    def crop(src, dst, w, h, bias=.5):
         im = Image.open(src).convert("RGB")
         r = max(w / im.width, h / im.height)
         im = im.resize((round(im.width * r), round(im.height * r)), Image.LANCZOS)
-        left, top = (im.width - w) // 2, (im.height - h) // 2
+        left, top = (im.width - w) // 2, round((im.height - h) * bias)
         im.crop((left, top, left + w, top + h)).save(PLATES / dst, "JPEG", quality=84, optimize=True,
                                                     progressive=True)
 
     PLATES.mkdir(exist_ok=True)
-    crop(first, "frontispiece.jpg", 1552, 664)
-    crop(second, "endpiece.jpg", 1552, 720)
+    crop(first, "frontispiece.jpg", 1760, 738)
+    crop(second, "endpiece.jpg", 1760, 738, bias=.3)
 
 
 if __name__ == "__main__":
